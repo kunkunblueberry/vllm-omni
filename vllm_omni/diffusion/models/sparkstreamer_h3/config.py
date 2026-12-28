@@ -410,3 +410,16 @@ def configure_single_card(model_config: Mapping[str, Any] | None = None) -> dict
         "blocks": resolved.offload_blocks,
         "stream_mode": resolved.offload_mode,
     }
+
+
+def apply_runtime_config(cfg: SparkStreamerConfig) -> None:
+    """Propagate ``SparkStreamerConfig`` knobs to submodules without env vars."""
+    from . import attention, cache, quantization, rola
+    from .ops import block_sparse, rope_prope
+
+    attention.apply_runtime_config(cfg)
+    cache.apply_runtime_config(cfg)
+    rola.apply_runtime_config(cfg)
+    rope_prope.apply_runtime_config(cfg)
+    block_sparse.apply_runtime_config(cfg)
+    quantization.set_qat_gemm_backend(cfg.qat_gemm)

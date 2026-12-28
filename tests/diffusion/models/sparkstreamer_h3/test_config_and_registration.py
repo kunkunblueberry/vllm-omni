@@ -9,12 +9,15 @@ import os
 
 import pytest
 
+from vllm_omni.diffusion.models.sparkstreamer_h3 import attention, cache, quantization, rola
 from vllm_omni.diffusion.models.sparkstreamer_h3.config import (
     SparkStreamerConfig,
+    apply_runtime_config,
     configure_single_card,
     reject_removed_switches,
     resolve_vae_two_phase,
 )
+from vllm_omni.diffusion.models.sparkstreamer_h3.ops import block_sparse as rola_sparse_exact
 
 pytestmark = [pytest.mark.core_model, pytest.mark.diffusion, pytest.mark.cpu]
 
@@ -74,6 +77,38 @@ def test_removed_ptq_and_invalid_two_phase_combinations_fail_fast():
     false_str_cfg = SparkStreamerConfig.from_model_config({"sparkstreamer_rola_enabled": "false"})
     assert false_str_cfg.rola_enabled is False
     assert false_str_cfg.to_model_config_overrides()["sparkstreamer_rola_enabled"] is False
+
+
+def test_apply_runtime_config_propagates_to_submodules_and_resets_cleanly():
+    custom = SparkStreamerConfig.from_model_config(
+        {
+            "sparkstreamer_fast": True,
+            "sparkstreamer_fuse_rope_prope": True,
+            "sparkstreamer_history_chunks": 3,
+            "sparkstreamer_bsa_tma": True,
+            "sparkstreamer_qat_gemm": "emulate",
+            "sparkstreamer_rola_lowrank": False,
+        }
+    )
+    try:
+        apply_runtime_config(custom)
+        assert attention.ENABLED is True
+        assert attention._FUSE_ROPE_PROPE is True
+        assert cache.HISTORY_CHUNKS == 3
+        assert attention._cache_mod.HISTORY_CHUNKS == 3
+        assert cache.kv_window_bytes(1, 10) == cache.kv_window_bytes(1, 10, chunks=3)
+        assert rola_sparse_exact._TMA is True
+        assert quantization._QAT_GEMM_BACKEND == "emulate"
+        assert rola._LOWRANK_ENABLED is False
+    finally:
+        apply_runtime_config(SparkStreamerConfig())
+    assert attention.ENABLED is False
+    assert attention._FUSE_ROPE_PROPE is False
+    assert cache.HISTORY_CHUNKS == 5
+    assert attention._cache_mod.HISTORY_CHUNKS == 5
+    assert rola_sparse_exact._TMA is False
+    assert quantization._QAT_GEMM_BACKEND == "auto"
+    assert rola._LOWRANK_ENABLED is True
 
 
 def test_capture_with_resident_blocks_skips_graph_when_vae_layerwise_hooks_installed():
