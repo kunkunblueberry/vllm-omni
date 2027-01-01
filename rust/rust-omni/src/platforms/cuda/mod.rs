@@ -8,6 +8,8 @@ use std::mem::transmute;
 use super::dynlib::Library;
 use super::{DeviceKind, LibraryError};
 
+pub use stream::graph;
+
 mod stream;
 pub use stream::{BorrowedStream, CudaEvent, CudaStream, DeviceScope};
 
@@ -46,6 +48,7 @@ pub enum CudaError {
         event: usize,
         stream: usize,
     },
+    GraphDeviceMismatch,
     NullHandle(&'static str),
     RestoreFailed {
         operation: Box<CudaError>,
@@ -73,6 +76,9 @@ impl fmt::Display for CudaError {
                     f,
                     "CUDA event device {event} differs from stream device {stream}"
                 )
+            }
+            Self::GraphDeviceMismatch => {
+                f.write_str("graph and stream belong to different devices")
             }
             Self::NullHandle(op) => write!(f, "{op} returned a null handle"),
             Self::RestoreFailed { operation, restore } => {

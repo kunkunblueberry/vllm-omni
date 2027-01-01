@@ -394,3 +394,6 @@ impl Drop for CudaEvent<'_> {
         }
     }
 }
+
+#[path = "graph.rs"]
+pub mod graph;

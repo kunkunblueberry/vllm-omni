@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
+#[cfg(target_os = "linux")]
+pub use cuda::graph;
+
 mod cpu;
 #[cfg(target_os = "linux")]
 mod cuda;
