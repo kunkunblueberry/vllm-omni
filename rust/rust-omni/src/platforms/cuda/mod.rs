@@ -32,6 +32,7 @@ pub enum CudaError {
         op: &'static str,
         code: c_int,
     },
+    InvalidTransferRange,
     NoVisibleDevices,
     InvalidDevice {
         index: usize,
@@ -59,6 +60,7 @@ impl fmt::Display for CudaError {
             Self::Library(err) => err.fmt(f),
             Self::Runtime { op, code } => write!(f, "{op} failed with CUDA runtime error {code}"),
             Self::Driver { op, code } => write!(f, "{op} failed with CUDA driver error {code}"),
+            Self::InvalidTransferRange => f.write_str("invalid host mapping or transfer range"),
             Self::NoVisibleDevices => f.write_str("no visible CUDA devices"),
             Self::InvalidDevice { index, count } => {
                 write!(f, "CUDA device {index} out of range (count {count})")
@@ -207,3 +209,5 @@ impl CudaBackend {
         Ok(supported != 0)
     }
 }
+
+pub use stream::pinned;

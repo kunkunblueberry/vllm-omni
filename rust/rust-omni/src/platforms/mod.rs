@@ -45,3 +45,6 @@ impl std::fmt::Display for UnsupportedCapability {
 }
 
 impl std::error::Error for UnsupportedCapability {}
+
+#[cfg(target_os = "linux")]
+pub use cuda::pinned;
