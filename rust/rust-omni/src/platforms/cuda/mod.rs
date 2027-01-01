@@ -21,8 +21,15 @@ const RUNTIMES: &[&CStr] = &[
     c"libcudart.so",
 ];
 
+pub use stream::nccl;
+
 #[derive(Debug)]
 pub enum CudaError {
+    Nccl {
+        op: &'static str,
+        code: c_int,
+    },
+    InvalidCollective,
     Library(LibraryError),
     Runtime {
         op: &'static str,
@@ -56,6 +63,8 @@ pub enum CudaError {
 impl fmt::Display for CudaError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Nccl { op, code } => write!(f, "{op} failed with NCCL error {code}"),
+            Self::InvalidCollective => f.write_str("invalid NCCL rank, buffer or closed pair"),
             Self::Library(err) => err.fmt(f),
             Self::Runtime { op, code } => write!(f, "{op} failed with CUDA runtime error {code}"),
             Self::Driver { op, code } => write!(f, "{op} failed with CUDA driver error {code}"),

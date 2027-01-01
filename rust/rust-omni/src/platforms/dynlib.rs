@@ -50,9 +50,16 @@ pub(super) struct Library {
 
 impl Library {
     pub(super) fn open(candidates: &'static [&'static CStr]) -> Result<Self, LibraryError> {
+        Self::load(candidates, 0)
+    }
+
+    pub(super) fn load(
+        candidates: &'static [&'static CStr],
+        mode: libc::c_int,
+    ) -> Result<Self, LibraryError> {
         for extra in [libc::RTLD_NOLOAD, 0] {
             for &name in candidates {
-                let flags = libc::RTLD_NOW | libc::RTLD_LOCAL | extra;
+                let flags = libc::RTLD_NOW | libc::RTLD_LOCAL | extra | mode;
                 let handle = unsafe { libc::dlopen(name.as_ptr(), flags) };
                 if let Some(handle) = NonNull::new(handle) {
                     return Ok(Self { name, handle });

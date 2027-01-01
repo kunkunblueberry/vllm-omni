@@ -13,6 +13,9 @@ pub use cuda::{BorrowedStream, CudaBackend, CudaError, CudaEvent, CudaStream, De
 #[cfg(target_os = "linux")]
 pub use dynlib::LibraryError;
 
+#[cfg(target_os = "linux")]
+pub use cuda::nccl;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceKind {
     Cpu,

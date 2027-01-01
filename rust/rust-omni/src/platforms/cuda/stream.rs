@@ -115,6 +115,9 @@ impl Api {
     }
 }
 
+#[path = "nccl.rs"]
+pub mod nccl;
+
 impl CudaBackend {
     pub(super) fn check(&self, op: &'static str, code: c_int) -> Result<(), CudaError> {
         self.streams.check(op, code)
