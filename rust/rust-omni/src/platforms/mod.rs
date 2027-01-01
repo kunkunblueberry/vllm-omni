@@ -9,7 +9,10 @@ mod dynlib;
 
 pub use cpu::CpuBackend;
 #[cfg(target_os = "linux")]
-pub use cuda::{BorrowedStream, CudaBackend, CudaError, CudaEvent, CudaStream, DeviceScope};
+pub use cuda::{
+    BorrowedStream, CopyError, CopySpan, CudaBackend, CudaError, CudaEvent, CudaStream,
+    DeviceBuffer, DeviceScope, are_destinations_disjoint,
+};
 #[cfg(target_os = "linux")]
 pub use dynlib::LibraryError;
 

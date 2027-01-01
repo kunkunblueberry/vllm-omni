@@ -7,6 +7,10 @@ use std::ptr::{self, NonNull};
 
 use super::{CudaBackend, CudaError, Library, LibraryError, ordinal, runtime};
 
+#[path = "copy.rs"]
+mod copy;
+pub use copy::{CopyError, CopySpan, DeviceBuffer, are_destinations_disjoint};
+
 #[cfg(test)]
 #[path = "stream_tests.rs"]
 mod tests;
@@ -20,6 +24,7 @@ type Create = unsafe extern "C" fn(*mut Handle, c_uint) -> c_int;
 type Unary = unsafe extern "C" fn(Handle) -> c_int;
 type Record = unsafe extern "C" fn(Handle, Handle) -> c_int;
 type Wait = unsafe extern "C" fn(Handle, Handle, c_uint) -> c_int;
+type Memcpy = unsafe extern "C" fn(Handle, *const c_void, usize, c_int, Handle) -> c_int;
 type LastError = unsafe extern "C" fn() -> c_int;
 
 pub(super) struct Api {
@@ -31,6 +36,7 @@ pub(super) struct Api {
     event_record: Record,
     event_query: Unary,
     stream_wait: Wait,
+    memcpy: Memcpy,
     last_error: LastError,
 }
 
@@ -50,6 +56,7 @@ impl Api {
                 event_record: transmute::<Handle, Record>(lib.symbol(c"cudaEventRecord")?),
                 event_query: transmute::<Handle, Unary>(lib.symbol(c"cudaEventQuery")?),
                 stream_wait: transmute::<Handle, Wait>(lib.symbol(c"cudaStreamWaitEvent")?),
+                memcpy: transmute::<Handle, Memcpy>(lib.symbol(c"cudaMemcpyAsync")?),
                 last_error: transmute::<Handle, LastError>(lib.symbol(c"cudaGetLastError")?),
             })
         }

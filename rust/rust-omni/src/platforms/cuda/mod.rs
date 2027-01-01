@@ -9,7 +9,10 @@ use super::dynlib::Library;
 use super::{DeviceKind, LibraryError};
 
 mod stream;
-pub use stream::{BorrowedStream, CudaEvent, CudaStream, DeviceScope};
+pub use stream::{
+    BorrowedStream, CopyError, CopySpan, CudaEvent, CudaStream, DeviceBuffer, DeviceScope,
+    are_destinations_disjoint,
+};
 
 #[cfg(test)]
 mod tests;

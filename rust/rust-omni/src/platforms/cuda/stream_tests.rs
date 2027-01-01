@@ -25,6 +25,13 @@ pub(super) extern "C" fn unused1<A>(_: A) -> c_int {
     999
 }
 
+#[path = "copy_tests.rs"]
+mod copies;
+
+extern "C" fn unused_copy(_: Handle, _: *const c_void, _: usize, _: c_int, _: Handle) -> c_int {
+    999
+}
+
 pub(super) fn test_backend() -> CudaBackend {
     extern "C" fn current(out: *mut c_int) -> c_int {
         GETS.set(GETS.get() + 1);
@@ -65,6 +72,7 @@ pub(super) fn test_backend() -> CudaBackend {
         _runtime: super::Library::open(&[c"libc.so.6", c"libc.so"]).unwrap(),
         _driver: super::Library::open(&[c"libc.so.6", c"libc.so"]).unwrap(),
         streams: Api {
+            memcpy: unused_copy,
             stream_create: unused,
             stream_destroy: destroy,
             stream_synchronize: query,
