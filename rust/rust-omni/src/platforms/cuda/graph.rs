@@ -72,10 +72,10 @@ impl<'a> CudaStream<'a> {
     /// Capture native submissions in thread-local mode and instantiate once.
     ///
     /// # Safety
-    /// Follow submit_native's contract. Run only capture-compatible operations
-    /// on this stream and return their CUDA status. Preserve captured resources
-    /// through the final replay and completion. Discard the stream if ending
-    /// capture fails and its state cannot be established.
+    /// Follow submit_native's contract. Submit work on this stream and
+    /// return its CUDA status. Preserve captured resources
+    /// through the final replay and completion. Submission errors take priority
+    /// over end-capture errors. Discard the stream if its state is uncertain.
     pub unsafe fn capture_native(
         &self,
         submit: impl FnOnce(Handle) -> c_int,
@@ -105,8 +105,7 @@ impl<'a> CudaStream<'a> {
                 last: backend.streams.last_error,
             };
             let result = backend.check("native capture", submit(stream));
-            backend.check("cudaStreamEndCapture", guard.finish())?;
-            result?;
+            result.and(backend.check("cudaStreamEndCapture", guard.finish()))?;
             let graph =
                 NonNull::new(guard.graph).ok_or(CudaError::NullHandle("cudaStreamEndCapture"))?;
             let mut raw = ptr::null_mut();

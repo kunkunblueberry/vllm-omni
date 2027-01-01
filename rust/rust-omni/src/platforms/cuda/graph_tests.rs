@@ -133,3 +133,32 @@ fn replay_native_copy() {
         assert_eq!(unsafe { free(dst) }, 0);
     }
 }
+
+#[test]
+#[ignore = "requires two visible CUDA devices with graph support"]
+fn invalid_capture_preserves_submission_error() {
+    let cuda = CudaBackend::load().unwrap();
+    assert_eq!(cuda.device_count(), 2);
+    let stream = cuda.create_stream(1).unwrap();
+    cuda.set_device(0).unwrap();
+    let failure = unsafe { stream.capture_native(|s| (cuda.streams.stream_synchronize)(s)) }
+        .err()
+        .expect("synchronizing during capture must fail");
+    assert!(
+        matches!(
+            failure,
+            CudaError::Runtime {
+                op: "native capture",
+                code: 900
+            }
+        ),
+        "{failure:?}"
+    );
+    assert_eq!(cuda.current_device().unwrap(), 0);
+    assert_eq!(unsafe { (cuda.streams.last_error)() }, 0);
+    let exec = unsafe { stream.capture_native(|_| 0) }.unwrap();
+    unsafe { exec.launch(&stream) }.unwrap();
+    stream.drain().unwrap();
+    exec.close().unwrap();
+    assert_eq!(cuda.current_device().unwrap(), 0);
+}
