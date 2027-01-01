@@ -2,6 +2,10 @@
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
 mod cpu;
+
+#[cfg(target_os = "linux")]
+pub use cuda::ipc;
+
 #[cfg(target_os = "linux")]
 mod cuda;
 #[cfg(target_os = "linux")]

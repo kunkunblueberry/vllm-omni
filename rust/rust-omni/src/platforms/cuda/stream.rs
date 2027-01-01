@@ -11,6 +11,9 @@ use super::{CudaBackend, CudaError, Library, LibraryError, ordinal, runtime};
 #[path = "stream_tests.rs"]
 mod tests;
 
+#[path = "ipc.rs"]
+pub mod ipc;
+
 const STREAM_NON_BLOCKING: c_uint = 1;
 const EVENT_DISABLE_TIMING: c_uint = 2;
 const NOT_READY: c_int = 600;
@@ -206,15 +209,14 @@ impl CudaBackend {
     }
 
     pub fn create_event(&self, device: usize) -> Result<CudaEvent<'_>, CudaError> {
+        self.event_with_flags(device, EVENT_DISABLE_TIMING)
+    }
+    fn event_with_flags(&self, device: usize, flags: c_uint) -> Result<CudaEvent<'_>, CudaError> {
         self.on_device(device, || {
             Ok(CudaEvent {
                 backend: self,
                 device,
-                raw: self.create(
-                    "cudaEventCreateWithFlags",
-                    self.streams.event_create,
-                    EVENT_DISABLE_TIMING,
-                )?,
+                raw: self.create("cudaEventCreateWithFlags", self.streams.event_create, flags)?,
                 recorded: false,
                 destroy_on_drop: true,
             })

@@ -14,6 +14,8 @@ pub use stream::{BorrowedStream, CudaEvent, CudaStream, DeviceScope};
 #[cfg(test)]
 mod tests;
 
+pub use stream::ipc;
+
 const RUNTIMES: &[&CStr] = &[
     c"libcudart.so.13",
     c"libcudart.so.12",
@@ -40,6 +42,7 @@ pub enum CudaError {
     InvalidCount(c_int),
     InvalidStreamHandle,
     ScopeDeviceMismatch,
+    WorkspaceOverflow,
     UnrecordedEvent,
     ForeignBackend,
     EventDeviceMismatch {
@@ -66,6 +69,7 @@ impl fmt::Display for CudaError {
             Self::InvalidCount(count) => write!(f, "invalid CUDA device count {count}"),
             Self::InvalidStreamHandle => f.write_str("expected an explicit CUDA stream"),
             Self::ScopeDeviceMismatch => f.write_str("handle is on another CUDA device"),
+            Self::WorkspaceOverflow => f.write_str("CUDA workspace size overflow"),
             Self::UnrecordedEvent => f.write_str("CUDA event has no successful recording"),
             Self::ForeignBackend => f.write_str("CUDA handles belong to different backends"),
             Self::EventDeviceMismatch { event, stream } => {
