@@ -8,17 +8,35 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::*;
+use CudaError::*;
+use std::cell::Cell;
 
-#[test]
-fn runtime_errors_and_single_destroy_without_cuda() {
-    use std::cell::Cell;
+thread_local! {
+    static GETS: Cell<usize> = const { Cell::new(0) };
+    pub(super) static SETS: Cell<Vec<c_int>> = const { Cell::new(Vec::new()) };
+}
 
+pub(super) extern "C" fn unused<A, B>(_: A, _: B) -> c_int {
+    999
+}
+pub(super) extern "C" fn unused3<A, B, C>(_: A, _: B, _: C) -> c_int {
+    999
+}
+pub(super) extern "C" fn unused1<A>(_: A) -> c_int {
+    999
+}
+
+pub(super) fn test_backend() -> CudaBackend {
     extern "C" fn current(out: *mut c_int) -> c_int {
+        GETS.set(GETS.get() + 1);
         unsafe { out.write(0) };
         0
     }
     extern "C" fn select(device: c_int) -> c_int {
-        device
+        let mut calls = SETS.take();
+        calls.push(device);
+        SETS.set(calls);
+        0
     }
     extern "C" fn destroy(handle: Handle) -> c_int {
         let count = unsafe { &*handle.cast::<Cell<c_int>>() };
@@ -31,6 +49,48 @@ fn runtime_errors_and_single_destroy_without_cuda() {
     extern "C" fn last() -> c_int {
         0
     }
+    extern "C" fn record(event: Handle, _: Handle) -> c_int {
+        query(event)
+    }
+    extern "C" fn wait(_: Handle, event: Handle, _: c_uint) -> c_int {
+        query(event)
+    }
+    CudaBackend {
+        count: 2,
+        get_device: current,
+        set_device: select,
+        can_access_peer: unused3,
+        init: unused1,
+        device_get: unused,
+        device_get_uuid: unused,
+        _runtime: super::Library::open(&[c"libc.so.6", c"libc.so"]).unwrap(),
+        _driver: super::Library::open(&[c"libc.so.6", c"libc.so"]).unwrap(),
+        streams: Api {
+            stream_create: unused,
+            stream_destroy: destroy,
+            stream_synchronize: query,
+            event_create: unused,
+            event_destroy: destroy,
+            event_record: record,
+            event_query: query,
+            stream_wait: wait,
+            last_error: last,
+        },
+    }
+}
+
+fn mock_event(backend: &CudaBackend, device: usize, raw: NonNull<c_void>) -> CudaEvent<'_> {
+    CudaEvent {
+        backend,
+        device,
+        raw,
+        recorded: false,
+        destroy_on_drop: true,
+    }
+}
+
+#[test]
+fn runtime_errors_and_single_destroy_without_cuda() {
     extern "C" fn pending() -> c_int {
         600
     }
@@ -43,69 +103,19 @@ fn runtime_errors_and_single_destroy_without_cuda() {
     extern "C" fn null_create(_: *mut Handle, _: c_uint) -> c_int {
         0
     }
-    extern "C" fn peer(_: *mut c_int, _: c_int, _: c_int) -> c_int {
-        999
-    }
-    extern "C" fn init(_: c_uint) -> c_int {
-        999
-    }
-    extern "C" fn get(_: *mut c_int, _: c_int) -> c_int {
-        999
-    }
-    extern "C" fn uuid(_: *mut [u8; 16], _: c_int) -> c_int {
-        999
-    }
-    extern "C" fn create(_: *mut Handle, _: c_uint) -> c_int {
-        999
-    }
-    extern "C" fn record(_: Handle, _: Handle) -> c_int {
-        999
-    }
-    extern "C" fn wait(_: Handle, _: Handle, _: c_uint) -> c_int {
-        999
-    }
-    let mut backend = CudaBackend {
-        count: 2,
-        get_device: current,
-        set_device: select,
-        can_access_peer: peer,
-        init,
-        device_get: get,
-        device_get_uuid: uuid,
-        _runtime: Library::open(&[c"libc.so.6", c"libc.so"]).unwrap(),
-        _driver: Library::open(&[c"libc.so.6", c"libc.so"]).unwrap(),
-        streams: Api {
-            stream_create: create,
-            stream_destroy: destroy,
-            stream_synchronize: query,
-            event_create: create,
-            event_destroy: destroy,
-            event_record: record,
-            event_query: query,
-            stream_wait: wait,
-            last_error: last,
-        },
-    };
+    let mut backend = test_backend();
     let status = Cell::new(600_i32);
     let raw = NonNull::from(&status).cast();
-    let mut event = CudaEvent {
+    let mut event = mock_event(&backend, 0, raw);
+    let make_stream = || CudaStream {
         backend: &backend,
         device: 0,
         raw,
-        recorded: false,
-        closed: false,
+        destroy_on_drop: true,
     };
-    let stream = CudaStream {
-        backend: &backend,
-        device: 0,
-        raw,
-        closed: false,
-    };
-    assert!(matches!(event.query(), Err(CudaError::UnrecordedEvent)));
-    assert!(matches!(
-        stream.wait(&event),
-        Err(CudaError::UnrecordedEvent)
-    ));
+    let stream = make_stream();
+    assert!(matches!(event.query(), Err(UnrecordedEvent)));
+    assert!(matches!(stream.wait(&event), Err(UnrecordedEvent)));
     event.recorded = true;
     assert!(!event.query().unwrap());
     status.set(0);
@@ -113,40 +123,28 @@ fn runtime_errors_and_single_destroy_without_cuda() {
     status.set(700);
     let failure = |op, code, result| {
         assert!(matches!(result,
-            Err(CudaError::Runtime { op: name, code: actual }) if name == op && actual == code
+            Err(Runtime { op: name, code: actual }) if name == op && actual == code
         ))
     };
     failure("cudaEventQuery", 700, event.query().map(drop));
     failure("cudaStreamSynchronize", 700, stream.drain());
-    failure("cudaStreamWaitEvent", 999, stream.wait(&event));
-    failure("cudaEventRecord", 999, event.record(&stream));
-    assert!(matches!(
-        stream.wait(&event),
-        Err(CudaError::UnrecordedEvent)
-    ));
+    failure("cudaStreamWaitEvent", 700, stream.wait(&event));
+    failure("cudaEventRecord", 700, event.record(&stream));
+    assert!(matches!(stream.wait(&event), Err(UnrecordedEvent)));
     status.set(0);
     failure("cudaEventDestroy", 400, event.close());
     assert_eq!(status.get(), 1);
     failure("cudaStreamDestroy", 400, stream.close());
     assert_eq!(status.get(), 2);
-    drop(CudaStream {
-        backend: &backend,
-        device: 0,
-        raw,
-        closed: false,
-    });
+    drop(make_stream());
     assert_eq!(status.get(), 3);
+    let last = backend.streams.last_error;
     let mut query_pending = |last_error| {
         backend.streams.last_error = last_error;
         status.set(600);
-        CudaEvent {
-            backend: &backend,
-            device: 0,
-            raw,
-            recorded: true,
-            closed: false,
-        }
-        .query()
+        let mut event = mock_event(&backend, 0, raw);
+        event.recorded = true;
+        event.query()
     };
     assert!(!query_pending(pending as LastError).unwrap());
     failure("cudaGetLastError", 700, query_pending(fault).map(drop));
@@ -155,10 +153,11 @@ fn runtime_errors_and_single_destroy_without_cuda() {
     backend.set_device = fail_restore;
     assert!(matches!(
         backend.create_event(0),
-        Err(CudaError::NullHandle("cudaEventCreateWithFlags"))
+        Err(NullHandle("cudaEventCreateWithFlags"))
     ));
+    failure("cudaSetDevice", 101, backend.with_device(1, |_| Ok(())));
     match backend.create_stream(1) {
-        Err(CudaError::RestoreFailed { operation, restore }) => {
+        Err(RestoreFailed { operation, restore }) => {
             failure("cudaStreamCreateWithFlags", 999, Err(*operation));
             failure("cudaSetDevice", 101, Err(*restore));
         }
@@ -166,18 +165,64 @@ fn runtime_errors_and_single_destroy_without_cuda() {
     };
 }
 
+#[test]
+fn borrowed_batch() {
+    let cuda = test_backend();
+    let count = Cell::new(0_i32);
+    let raw = NonNull::from(&count).cast();
+    let mut event = mock_event(&cuda, 1, raw);
+    for sentinel in 0..=2 {
+        assert!(matches!(
+            unsafe { cuda.with_borrowed_stream(0, sentinel as Handle, |_| Ok(())) },
+            Err(InvalidStreamHandle)
+        ));
+    }
+    assert!(matches!(
+        unsafe { cuda.with_borrowed_stream(2, raw.as_ptr(), |_| Ok(())) },
+        Err(InvalidDevice { .. })
+    ));
+    unsafe {
+        cuda.with_borrowed_stream(1, raw.as_ptr(), |stream| {
+            cuda.with_device(1, |scope| {
+                scope.record(&mut event, stream)?;
+                scope.wait(stream, &event)?;
+                assert!(scope.query(&event)?);
+                scope.drain(stream)?;
+                let mut wrong = stream;
+                wrong.device = 0;
+                assert!(matches!(scope.drain(wrong), Err(ScopeDeviceMismatch)));
+                wrong = stream;
+                let other = test_backend();
+                wrong.backend = &other;
+                assert!(matches!(scope.drain(wrong), Err(ForeignBackend)));
+                event.device = 0;
+                assert!(matches!(scope.query(&event), Err(ScopeDeviceMismatch)));
+                assert!(matches!(
+                    scope.record(&mut event, stream),
+                    Err(EventDeviceMismatch { .. })
+                ));
+                Ok(())
+            })
+        })
+    }
+    .unwrap();
+    assert_eq!(count.get(), 0);
+    assert_eq!(GETS.get(), 1);
+    assert_eq!(SETS.take(), [1, 0]);
+}
+
 type LaunchHost = unsafe extern "C" fn(Handle, extern "C" fn(Handle), Handle) -> c_int;
 type StreamFlags = unsafe extern "C" fn(Handle, *mut c_uint) -> c_int;
 type Elapsed = unsafe extern "C" fn(*mut f32, Handle, Handle) -> c_int;
 
 #[derive(Default)]
-struct Gate {
+pub(super) struct Gate {
     entered: AtomicBool,
     release: AtomicBool,
-    timed_out: AtomicBool,
+    pub(super) timed_out: AtomicBool,
 }
 
-struct Release(Arc<Gate>);
+pub(super) struct Release(pub(super) Arc<Gate>);
 
 impl Drop for Release {
     fn drop(&mut self) {
@@ -198,10 +243,28 @@ extern "C" fn hold_stream(ptr: Handle) {
     }
 }
 
-fn verify_order(cuda: &CudaBackend, source: usize, target: usize) {
+pub(super) fn block_stream(producer: &CudaStream<'_>) -> Release {
+    let cuda = producer.backend;
     let launch = unsafe {
         transmute::<Handle, LaunchHost>(cuda._runtime.symbol(c"cudaLaunchHostFunc").unwrap())
     };
+    cuda.set_device(producer.device).unwrap();
+    let gate = Arc::new(Gate::default());
+    let release = Release(gate.clone());
+    let data = Arc::into_raw(gate.clone()).cast_mut().cast();
+    assert_eq!(
+        unsafe { launch(producer.raw.as_ptr(), hold_stream, data) },
+        0
+    );
+    let start = Instant::now();
+    while !gate.entered.load(Ordering::Acquire) {
+        assert!(start.elapsed() < Duration::from_secs(3));
+        thread::yield_now();
+    }
+    release
+}
+
+fn verify_order(cuda: &CudaBackend, source: usize, target: usize) {
     let producer = cuda.create_stream(source).unwrap();
     let consumer = cuda.create_stream(target).unwrap();
     let control = cuda.create_stream(target).unwrap();
@@ -217,31 +280,28 @@ fn verify_order(cuda: &CudaBackend, source: usize, target: usize) {
     producer.drain().unwrap();
     assert!(ready.query().unwrap());
 
-    cuda.set_device(source).unwrap();
-    let gate = Arc::new(Gate::default());
-    let release = Release(gate.clone());
-    let data = Arc::into_raw(gate.clone()).cast_mut().cast();
-    assert_eq!(
-        unsafe { launch(producer.raw.as_ptr(), hold_stream, data) },
-        0
-    );
-    let start = Instant::now();
-    while !gate.entered.load(Ordering::Acquire) {
-        assert!(start.elapsed() < Duration::from_secs(3));
-        thread::yield_now();
-    }
+    let release = block_stream(&producer);
+    let gate = release.0.clone();
     ready.record(&producer).unwrap();
-    consumer.wait(&ready).unwrap();
-    done.record(&consumer).unwrap();
+    unsafe {
+        cuda.with_borrowed_stream(target, consumer.raw.as_ptr(), |stream| {
+            cuda.with_device(target, |scope| {
+                scope.wait(stream, &ready)?;
+                scope.record(&mut done, stream)
+            })
+        })
+    }
+    .unwrap();
     let start = Instant::now();
-    let mut completed = 0;
-    while start.elapsed() < Duration::from_millis(30) || completed == 0 {
+    loop {
         progress.record(&control).unwrap();
         control.drain().unwrap();
         assert!(progress.query().unwrap());
         assert!(!ready.query().unwrap(), "producer completed while blocked");
         assert!(!done.query().unwrap(), "consumer bypassed producer");
-        completed += 1;
+        if start.elapsed() >= Duration::from_millis(30) {
+            break;
+        }
     }
     assert_eq!(cuda.current_device().unwrap(), source);
     assert_eq!(unsafe { (cuda.streams.last_error)() }, 0);
@@ -274,13 +334,10 @@ fn stream_flags_and_ownership() {
     let second = CudaBackend::load().unwrap();
     assert_eq!(cuda.device_count(), 2);
     cuda.set_device(0).unwrap();
-    assert!(matches!(
-        cuda.create_stream(2),
-        Err(CudaError::InvalidDevice { .. })
-    ));
+    assert!(matches!(cuda.create_stream(2), Err(InvalidDevice { .. })));
     assert!(matches!(
         cuda.create_event(usize::MAX),
-        Err(CudaError::InvalidDevice { .. })
+        Err(InvalidDevice { .. })
     ));
     let stream = cuda.create_stream(1).unwrap();
     assert_eq!(cuda.current_device().unwrap(), 0);
@@ -307,25 +364,19 @@ fn stream_flags_and_ownership() {
     unsafe { (cuda.streams.last_error)() };
 
     let other = second.create_stream(1).unwrap();
-    assert!(matches!(other.wait(&event), Err(CudaError::ForeignBackend)));
-    assert!(matches!(
-        event.record(&other),
-        Err(CudaError::ForeignBackend)
-    ));
-    assert!(matches!(event.query(), Err(CudaError::UnrecordedEvent)));
+    assert!(matches!(other.wait(&event), Err(ForeignBackend)));
+    assert!(matches!(event.record(&other), Err(ForeignBackend)));
+    assert!(matches!(event.query(), Err(UnrecordedEvent)));
     event.record(&stream).unwrap();
     let wrong = cuda.create_stream(0).unwrap();
     assert!(matches!(
         event.record(&wrong),
-        Err(CudaError::EventDeviceMismatch {
+        Err(EventDeviceMismatch {
             event: 1,
             stream: 0
         })
     ));
-    assert!(matches!(
-        stream.wait(&event),
-        Err(CudaError::UnrecordedEvent)
-    ));
+    assert!(matches!(stream.wait(&event), Err(UnrecordedEvent)));
     assert_eq!(cuda.current_device().unwrap(), 1);
 }
 
@@ -335,13 +386,13 @@ fn device_restored_on_failure() {
     let cuda = CudaBackend::load().unwrap();
     assert_eq!(cuda.device_count(), 2);
     cuda.set_device(0).unwrap();
-    let failed = cuda.on_device(1, || {
+    let failed = cuda.with_device(1, |_| {
         assert_eq!(cuda.current_device().unwrap(), 1);
         cuda.check("cudaSetDevice", unsafe { (cuda.set_device)(2) })
     });
     assert!(matches!(
         failed,
-        Err(CudaError::Runtime {
+        Err(Runtime {
             op: "cudaSetDevice",
             code: 101
         })
@@ -349,7 +400,7 @@ fn device_restored_on_failure() {
     assert_eq!(unsafe { (cuda.streams.last_error)() }, 0);
     assert_eq!(cuda.current_device().unwrap(), 0);
     let unwound = catch_unwind(AssertUnwindSafe(|| {
-        let _: Result<(), CudaError> = cuda.on_device(1, || panic!("injected unwind"));
+        let _: Result<(), CudaError> = cuda.with_device(1, |_| panic!("injected unwind"));
     }));
     assert!(unwound.is_err());
     assert_eq!(cuda.current_device().unwrap(), 0);

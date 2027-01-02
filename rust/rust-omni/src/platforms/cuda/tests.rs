@@ -48,18 +48,21 @@ fn assert_invalid<T>(result: Result<T, CudaError>, expected: usize, visible: usi
 
 #[test]
 fn errors_preserve_api_operation_and_status() {
+    use CudaError::{Driver, Runtime};
+    let rt = runtime("cudaSetDevice", 101);
+    let drv = driver("cuInit", 100);
     assert!(matches!(
-        runtime("cudaSetDevice", 101),
-        Err(CudaError::Runtime {
+        rt,
+        Err(Runtime {
             op: "cudaSetDevice",
-            code: 101,
+            code: 101
         })
     ));
     assert!(matches!(
-        driver("cuInit", 100),
-        Err(CudaError::Driver {
+        drv,
+        Err(Driver {
             op: "cuInit",
-            code: 100,
+            code: 100
         })
     ));
 }

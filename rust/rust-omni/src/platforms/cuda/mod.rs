@@ -9,7 +9,7 @@ use super::dynlib::Library;
 use super::{DeviceKind, LibraryError};
 
 mod stream;
-pub use stream::{CudaEvent, CudaStream};
+pub use stream::{BorrowedStream, CudaEvent, CudaStream, DeviceScope};
 
 #[cfg(test)]
 mod tests;
@@ -38,6 +38,8 @@ pub enum CudaError {
         count: usize,
     },
     InvalidCount(c_int),
+    InvalidStreamHandle,
+    ScopeDeviceMismatch,
     UnrecordedEvent,
     ForeignBackend,
     EventDeviceMismatch {
@@ -59,18 +61,17 @@ impl fmt::Display for CudaError {
             Self::Driver { op, code } => write!(f, "{op} failed with CUDA driver error {code}"),
             Self::NoVisibleDevices => f.write_str("no visible CUDA devices"),
             Self::InvalidDevice { index, count } => {
-                write!(
-                    f,
-                    "CUDA device {index} out of range for {count} visible devices"
-                )
+                write!(f, "CUDA device {index} out of range (count {count})")
             }
             Self::InvalidCount(count) => write!(f, "invalid CUDA device count {count}"),
+            Self::InvalidStreamHandle => f.write_str("expected an explicit CUDA stream"),
+            Self::ScopeDeviceMismatch => f.write_str("handle is on another CUDA device"),
             Self::UnrecordedEvent => f.write_str("CUDA event has no successful recording"),
             Self::ForeignBackend => f.write_str("CUDA handles belong to different backends"),
             Self::EventDeviceMismatch { event, stream } => {
                 write!(
                     f,
-                    "cannot record CUDA event on device {event} from stream on device {stream}"
+                    "CUDA event device {event} differs from stream device {stream}"
                 )
             }
             Self::NullHandle(op) => write!(f, "{op} returned a null handle"),

@@ -62,7 +62,7 @@ pub struct CudaStream<'a> {
     backend: &'a CudaBackend,
     device: usize,
     raw: NonNull<c_void>,
-    closed: bool,
+    destroy_on_drop: bool,
 }
 
 /// A worker-local, timing-disabled CUDA event with no initial recording.
@@ -71,7 +71,19 @@ pub struct CudaEvent<'a> {
     device: usize,
     raw: NonNull<c_void>,
     recorded: bool,
-    closed: bool,
+    destroy_on_drop: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct BorrowedStream<'a> {
+    backend: &'a CudaBackend,
+    device: usize,
+    raw: NonNull<c_void>,
+}
+
+pub struct DeviceScope<'a> {
+    backend: &'a CudaBackend,
+    device: usize,
 }
 
 struct Restore<'a> {
@@ -106,6 +118,40 @@ impl Api {
 impl CudaBackend {
     pub(super) fn check(&self, op: &'static str, code: c_int) -> Result<(), CudaError> {
         self.streams.check(op, code)
+    }
+
+    /// # Safety
+    /// Keep the explicit stream alive in this runtime's primary context on device
+    /// throughout f. Do not switch contexts or destroy the stream in f.
+    pub unsafe fn with_borrowed_stream<T>(
+        &self,
+        device: usize,
+        raw: Handle,
+        f: impl for<'s> FnOnce(BorrowedStream<'s>) -> Result<T, CudaError>,
+    ) -> Result<T, CudaError> {
+        ordinal(device, self.count)?;
+        let raw = NonNull::new(raw)
+            .filter(|p| p.as_ptr() as usize > 2)
+            .ok_or(CudaError::InvalidStreamHandle)?;
+        f(BorrowedStream {
+            backend: self,
+            device,
+            raw,
+        })
+    }
+
+    /// Keep the current device and context unchanged during the batch.
+    pub fn with_device<T>(
+        &self,
+        device: usize,
+        f: impl FnOnce(&DeviceScope<'_>) -> Result<T, CudaError>,
+    ) -> Result<T, CudaError> {
+        self.on_device(device, || {
+            f(&DeviceScope {
+                backend: self,
+                device,
+            })
+        })
     }
 
     fn on_device<T>(
@@ -154,7 +200,7 @@ impl CudaBackend {
                     self.streams.stream_create,
                     STREAM_NON_BLOCKING,
                 )?,
-                closed: false,
+                destroy_on_drop: true,
             })
         })
     }
@@ -170,33 +216,20 @@ impl CudaBackend {
                     EVENT_DISABLE_TIMING,
                 )?,
                 recorded: false,
-                closed: false,
+                destroy_on_drop: true,
             })
         })
     }
 }
 
-impl CudaStream<'_> {
-    /// Enqueue a dependency on the event's latest record, including on another GPU.
+impl BorrowedStream<'_> {
     pub fn wait(&self, event: &CudaEvent<'_>) -> Result<(), CudaError> {
-        if !ptr::eq(self.backend, event.backend) {
-            return Err(CudaError::ForeignBackend);
-        }
-        event.require_recorded()?;
-        self.backend.on_device(self.device, || {
-            self.backend.check("cudaStreamWaitEvent", unsafe {
-                (self.backend.streams.stream_wait)(self.raw.as_ptr(), event.raw.as_ptr(), 0)
-            })
-        })
+        self.backend
+            .with_device(self.device, |s| s.wait(*self, event))
     }
 
-    /// Block the caller until previously submitted work on this stream completes.
     pub fn drain(&self) -> Result<(), CudaError> {
-        self.backend.on_device(self.device, || {
-            self.backend.check("cudaStreamSynchronize", unsafe {
-                (self.backend.streams.stream_synchronize)(self.raw.as_ptr())
-            })
-        })
+        self.backend.with_device(self.device, |s| s.drain(*self))
     }
 }
 
@@ -207,53 +240,121 @@ impl CudaEvent<'_> {
             .ok_or(CudaError::UnrecordedEvent)
     }
 
-    /// A failed attempt invalidates the previous recording for subsequent waits.
     pub fn record(&mut self, stream: &CudaStream<'_>) -> Result<(), CudaError> {
-        self.recorded = false;
+        self.record_on(stream.as_borrowed())
+    }
+
+    pub fn record_on(&mut self, stream: BorrowedStream<'_>) -> Result<(), CudaError> {
+        let result = stream
+            .backend
+            .with_device(stream.device, |s| s.record(self, stream));
+        self.recorded = result.is_ok();
+        result
+    }
+
+    pub fn query(&self) -> Result<bool, CudaError> {
+        self.backend.with_device(self.device, |s| s.query(self))
+    }
+}
+
+impl DeviceScope<'_> {
+    fn check_stream(&self, stream: BorrowedStream<'_>) -> Result<(), CudaError> {
         if !ptr::eq(self.backend, stream.backend) {
             return Err(CudaError::ForeignBackend);
         }
         if self.device != stream.device {
-            return Err(CudaError::EventDeviceMismatch {
-                event: self.device,
-                stream: stream.device,
-            });
+            return Err(CudaError::ScopeDeviceMismatch);
         }
-        self.backend.on_device(self.device, || {
-            self.backend.check("cudaEventRecord", unsafe {
-                (self.backend.streams.event_record)(self.raw.as_ptr(), stream.raw.as_ptr())
-            })
-        })?;
-        self.recorded = true;
         Ok(())
     }
 
-    /// Inspect completion without blocking the host.
-    pub fn query(&self) -> Result<bool, CudaError> {
-        self.require_recorded()?;
-        self.backend.on_device(self.device, || {
-            let status = unsafe { (self.backend.streams.event_query)(self.raw.as_ptr()) };
-            if status == NOT_READY {
-                let last = unsafe { (self.backend.streams.last_error)() };
-                if last != NOT_READY {
-                    runtime("cudaGetLastError", last)?;
-                }
-                return Ok(false);
-            }
-            self.backend.check("cudaEventQuery", status)?;
-            Ok(true)
+    pub fn record(
+        &self,
+        event: &mut CudaEvent<'_>,
+        stream: BorrowedStream<'_>,
+    ) -> Result<(), CudaError> {
+        event.recorded = false;
+        self.check_stream(stream)?;
+        if !ptr::eq(self.backend, event.backend) {
+            return Err(CudaError::ForeignBackend);
+        }
+        if event.device != self.device {
+            return Err(CudaError::EventDeviceMismatch {
+                event: event.device,
+                stream: self.device,
+            });
+        }
+        self.backend.check("cudaEventRecord", unsafe {
+            (self.backend.streams.event_record)(event.raw.as_ptr(), stream.raw.as_ptr())
+        })?;
+        event.recorded = true;
+        Ok(())
+    }
+
+    /// Enqueue a dependency on the latest recording, including on another GPU.
+    pub fn wait(&self, stream: BorrowedStream<'_>, event: &CudaEvent<'_>) -> Result<(), CudaError> {
+        self.check_stream(stream)?;
+        if !ptr::eq(self.backend, event.backend) {
+            return Err(CudaError::ForeignBackend);
+        }
+        event.require_recorded()?;
+        self.backend.check("cudaStreamWaitEvent", unsafe {
+            (self.backend.streams.stream_wait)(stream.raw.as_ptr(), event.raw.as_ptr(), 0)
         })
+    }
+
+    pub fn drain(&self, stream: BorrowedStream<'_>) -> Result<(), CudaError> {
+        self.check_stream(stream)?;
+        self.backend.check("cudaStreamSynchronize", unsafe {
+            (self.backend.streams.stream_synchronize)(stream.raw.as_ptr())
+        })
+    }
+
+    pub fn query(&self, event: &CudaEvent<'_>) -> Result<bool, CudaError> {
+        if !ptr::eq(self.backend, event.backend) {
+            return Err(CudaError::ForeignBackend);
+        }
+        if event.device != self.device {
+            return Err(CudaError::ScopeDeviceMismatch);
+        }
+        event.require_recorded()?;
+        let status = unsafe { (self.backend.streams.event_query)(event.raw.as_ptr()) };
+        if status == NOT_READY {
+            let last = unsafe { (self.backend.streams.last_error)() };
+            if last != NOT_READY {
+                runtime("cudaGetLastError", last)?;
+            }
+            return Ok(false);
+        }
+        self.backend.check("cudaEventQuery", status)?;
+        Ok(true)
     }
 }
 
 impl CudaStream<'_> {
+    pub fn as_borrowed(&self) -> BorrowedStream<'_> {
+        BorrowedStream {
+            backend: self.backend,
+            device: self.device,
+            raw: self.raw,
+        }
+    }
+
+    pub fn wait(&self, event: &CudaEvent<'_>) -> Result<(), CudaError> {
+        self.as_borrowed().wait(event)
+    }
+
+    pub fn drain(&self) -> Result<(), CudaError> {
+        self.as_borrowed().drain()
+    }
+
     /// Request deferred destruction and report CUDA failures. Does not drain.
     pub fn close(mut self) -> Result<(), CudaError> {
         self.destroy()
     }
 
     fn destroy(&mut self) -> Result<(), CudaError> {
-        self.closed = true;
+        self.destroy_on_drop = false;
         self.backend.on_device(self.device, || {
             self.backend.check("cudaStreamDestroy", unsafe {
                 (self.backend.streams.stream_destroy)(self.raw.as_ptr())
@@ -264,7 +365,7 @@ impl CudaStream<'_> {
 
 impl Drop for CudaStream<'_> {
     fn drop(&mut self) {
-        if !self.closed {
+        if self.destroy_on_drop {
             let _ = self.destroy();
         }
     }
@@ -277,7 +378,7 @@ impl CudaEvent<'_> {
     }
 
     fn destroy(&mut self) -> Result<(), CudaError> {
-        self.closed = true;
+        self.destroy_on_drop = false;
         self.backend.on_device(self.device, || {
             self.backend.check("cudaEventDestroy", unsafe {
                 (self.backend.streams.event_destroy)(self.raw.as_ptr())
@@ -288,7 +389,7 @@ impl CudaEvent<'_> {
 
 impl Drop for CudaEvent<'_> {
     fn drop(&mut self) {
-        if !self.closed {
+        if self.destroy_on_drop {
             let _ = self.destroy();
         }
     }
