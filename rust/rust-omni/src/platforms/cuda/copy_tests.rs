@@ -239,7 +239,11 @@ fn copies_follow_stream_and_preserve_gaps() {
         assert_eq!(unsafe { copy(src, input.as_ptr().cast(), bytes, 1) }, 0);
         assert_eq!(unsafe { sync(ptr::null_mut()) }, 0);
         if device != target {
-            assert_eq!(unsafe { enable(target as c_int, 0) }, 0);
+            match unsafe { enable(target as c_int, 0) } {
+                0 => {}
+                704 => assert!(matches!(unsafe { (cuda.streams.last_error)() }, 0 | 704)),
+                code => panic!("cudaDeviceEnablePeerAccess failed with {code}"),
+            }
         }
         cuda.set_device(target).unwrap();
         assert_eq!(unsafe { alloc(&mut dst, bytes) }, 0);
