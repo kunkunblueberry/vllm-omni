@@ -51,6 +51,63 @@ fn capture_cleanup_on_unwind_and_return() {
     assert_eq!(THREAD_LOCAL, 1);
 }
 
+use super::super::tests::{SETS, test_backend, unused};
+
+fn executable(cuda: &CudaBackend) -> Executable<'_> {
+    Executable {
+        backend: cuda,
+        device: 0,
+        raw: NonNull::dangling(),
+        launch: unused,
+        destroy,
+        destroy_on_drop: true,
+    }
+}
+
+#[test]
+fn executable_drop_once() {
+    let cuda = test_backend();
+    let exec = executable(&cuda);
+    drop(exec);
+    assert_eq!(CALLS.get(), 2);
+}
+
+#[test]
+fn failed_close_once() {
+    let cuda = test_backend();
+    let exec = executable(&cuda);
+    assert!(matches!(
+        exec.close(),
+        Err(CudaError::Runtime {
+            op: "cudaGraphExecDestroy",
+            code: 1
+        })
+    ));
+    assert_eq!(CALLS.get(), 2);
+}
+
+#[test]
+fn failed_submission_clears_and_restores() {
+    let mut cuda = test_backend();
+    cuda.streams.last_error = last;
+    let stream = CudaStream {
+        backend: &cuda,
+        device: 1,
+        raw: NonNull::dangling(),
+        destroy_on_drop: false,
+    };
+    let result = unsafe { stream.submit_native("injected", |_| 700) };
+    assert!(matches!(
+        result,
+        Err(CudaError::Runtime {
+            op: "injected",
+            code: 700
+        })
+    ));
+    assert_eq!(CALLS.get(), 3);
+    assert_eq!(SETS.take(), [1, 0]);
+}
+
 type Alloc = unsafe extern "C" fn(*mut Handle, usize) -> c_int;
 type Copy = unsafe extern "C" fn(Handle, *const c_void, usize, c_int, Handle) -> c_int;
 type Set = unsafe extern "C" fn(Handle, c_int, usize, Handle) -> c_int;
@@ -59,6 +116,7 @@ type Set = unsafe extern "C" fn(Handle, c_int, usize, Handle) -> c_int;
 #[ignore = "requires two visible CUDA devices with graph support"]
 fn replay_native_copy() {
     let cuda = CudaBackend::load().unwrap();
+    let graph = cuda.graph().unwrap();
     let foreign = CudaBackend::load().unwrap();
     assert_eq!(cuda.device_count(), 2);
     let lib = &cuda._runtime;
@@ -79,20 +137,24 @@ fn replay_native_copy() {
         assert_eq!(unsafe { allocate(&mut src, N) }, 0);
         assert_eq!(unsafe { allocate(&mut dst, N) }, 0);
         cuda.set_device(other).unwrap();
+        assert!(matches!(
+            unsafe { graph.capture_native(&alien, |_| 0) },
+            Err(CudaError::ForeignBackend)
+        ));
         let record = |s| unsafe { copy(dst, src, N, 3, s) };
         assert!(matches!(
-            unsafe { source.capture_native(|_| 1) },
+            unsafe { graph.capture_native(&source, |_| 1) },
             Err(CudaError::Runtime { code: 1, .. })
         ));
         assert_eq!(cuda.current_device().unwrap(), other);
         assert!(
             catch_unwind(AssertUnwindSafe(|| {
-                let _ = unsafe { source.capture_native(|_| panic!("native callback")) };
+                let _ = unsafe { graph.capture_native(&source, |_| panic!("native callback")) };
             }))
             .is_err()
         );
         assert_eq!(cuda.current_device().unwrap(), other);
-        let exec = unsafe { source.capture_native(record) }.unwrap();
+        let exec = unsafe { graph.capture_native(&source, record) }.unwrap();
         drop(source);
         assert_eq!(cuda.current_device().unwrap(), other);
         assert!(matches!(
@@ -138,12 +200,14 @@ fn replay_native_copy() {
 #[ignore = "requires two visible CUDA devices with graph support"]
 fn invalid_capture_preserves_submission_error() {
     let cuda = CudaBackend::load().unwrap();
+    let graph = cuda.graph().unwrap();
     assert_eq!(cuda.device_count(), 2);
     let stream = cuda.create_stream(1).unwrap();
     cuda.set_device(0).unwrap();
-    let failure = unsafe { stream.capture_native(|s| (cuda.streams.stream_synchronize)(s)) }
-        .err()
-        .expect("synchronizing during capture must fail");
+    let failure =
+        unsafe { graph.capture_native(&stream, |s| (cuda.streams.stream_synchronize)(s)) }
+            .err()
+            .expect("synchronizing during capture must fail");
     assert!(
         matches!(
             failure,
@@ -156,7 +220,7 @@ fn invalid_capture_preserves_submission_error() {
     );
     assert_eq!(cuda.current_device().unwrap(), 0);
     assert_eq!(unsafe { (cuda.streams.last_error)() }, 0);
-    let exec = unsafe { stream.capture_native(|_| 0) }.unwrap();
+    let exec = unsafe { graph.capture_native(&stream, |_| 0) }.unwrap();
     unsafe { exec.launch(&stream) }.unwrap();
     stream.drain().unwrap();
     exec.close().unwrap();

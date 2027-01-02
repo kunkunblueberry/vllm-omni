@@ -222,6 +222,9 @@ impl CudaBackend {
     }
 }
 
+#[path = "graph.rs"]
+pub mod graph;
+
 impl BorrowedStream<'_> {
     pub fn wait(&self, event: &CudaEvent<'_>) -> Result<(), CudaError> {
         self.backend
@@ -394,6 +397,3 @@ impl Drop for CudaEvent<'_> {
         }
     }
 }
-
-#[path = "graph.rs"]
-pub mod graph;

@@ -48,10 +48,10 @@ pub struct Executable<'a> {
     raw: NonNull<c_void>,
     launch: Record,
     destroy: Unary,
-    closed: bool,
+    destroy_on_drop: bool,
 }
 
-impl<'a> CudaStream<'a> {
+impl CudaStream<'_> {
     /// Call a native operation returning a CUDA runtime status on this stream's device.
     ///
     /// # Safety
@@ -68,7 +68,38 @@ impl<'a> CudaStream<'a> {
             self.backend.check(op, submit(self.raw.as_ptr()))
         })
     }
+}
 
+pub struct Graph<'a> {
+    backend: &'a CudaBackend,
+    begin: Begin,
+    end: End,
+    destroy: Unary,
+    instantiate: Instantiate,
+    launch: Record,
+    release: Unary,
+}
+
+impl CudaBackend {
+    pub fn graph(&self) -> Result<Graph<'_>, CudaError> {
+        let lib = &self._runtime;
+        unsafe {
+            Ok(Graph {
+                backend: self,
+                begin: transmute::<Handle, Begin>(lib.symbol(c"cudaStreamBeginCapture")?),
+                end: transmute::<Handle, End>(lib.symbol(c"cudaStreamEndCapture")?),
+                destroy: transmute::<Handle, Unary>(lib.symbol(c"cudaGraphDestroy")?),
+                instantiate: transmute::<Handle, Instantiate>(
+                    lib.symbol(c"cudaGraphInstantiateWithFlags")?,
+                ),
+                launch: transmute::<Handle, Record>(lib.symbol(c"cudaGraphLaunch")?),
+                release: transmute::<Handle, Unary>(lib.symbol(c"cudaGraphExecDestroy")?),
+            })
+        }
+    }
+}
+
+impl<'a> Graph<'a> {
     /// Capture native submissions in thread-local mode and instantiate once.
     ///
     /// # Safety
@@ -78,30 +109,23 @@ impl<'a> CudaStream<'a> {
     /// over end-capture errors. Discard the stream if its state is uncertain.
     pub unsafe fn capture_native(
         &self,
+        source: &CudaStream<'_>,
         submit: impl FnOnce(Handle) -> c_int,
     ) -> Result<Executable<'a>, CudaError> {
-        let lib = &self.backend._runtime;
-        let (begin, end, destroy, instantiate, launch, release) = unsafe {
-            (
-                transmute::<Handle, Begin>(lib.symbol(c"cudaStreamBeginCapture")?),
-                transmute::<Handle, End>(lib.symbol(c"cudaStreamEndCapture")?),
-                transmute::<Handle, Unary>(lib.symbol(c"cudaGraphDestroy")?),
-                transmute::<Handle, Instantiate>(lib.symbol(c"cudaGraphInstantiateWithFlags")?),
-                transmute::<Handle, Record>(lib.symbol(c"cudaGraphLaunch")?),
-                transmute::<Handle, Unary>(lib.symbol(c"cudaGraphExecDestroy")?),
-            )
-        };
+        if !ptr::eq(self.backend, source.backend) {
+            return Err(CudaError::ForeignBackend);
+        }
         let backend = self.backend;
-        backend.on_device(self.device, || {
-            let stream = self.raw.as_ptr();
+        backend.on_device(source.device, || {
+            let stream = source.raw.as_ptr();
             backend.check("cudaStreamBeginCapture", unsafe {
-                begin(stream, THREAD_LOCAL)
+                (self.begin)(stream, THREAD_LOCAL)
             })?;
             let mut guard = Capture {
                 stream,
                 graph: ptr::null_mut(),
-                end,
-                destroy,
+                end: self.end,
+                destroy: self.destroy,
                 last: backend.streams.last_error,
             };
             let result = backend.check("native capture", submit(stream));
@@ -110,17 +134,19 @@ impl<'a> CudaStream<'a> {
                 NonNull::new(guard.graph).ok_or(CudaError::NullHandle("cudaStreamEndCapture"))?;
             let mut raw = ptr::null_mut();
             let op = "cudaGraphInstantiateWithFlags";
-            backend.check(op, unsafe { instantiate(&mut raw, graph.as_ptr(), 0) })?;
+            backend.check(op, unsafe {
+                (self.instantiate)(&mut raw, graph.as_ptr(), 0)
+            })?;
             let exec = Executable {
                 backend,
-                device: self.device,
+                device: source.device,
                 raw: NonNull::new(raw).ok_or(CudaError::NullHandle(op))?,
-                launch,
-                destroy: release,
-                closed: false,
+                launch: self.launch,
+                destroy: self.release,
+                destroy_on_drop: true,
             };
             let source = std::mem::replace(&mut guard.graph, ptr::null_mut());
-            backend.check("cudaGraphDestroy", unsafe { destroy(source) })?;
+            backend.check("cudaGraphDestroy", unsafe { (self.destroy)(source) })?;
             Ok(exec)
         })
     }
@@ -151,7 +177,7 @@ impl Executable<'_> {
     }
 
     fn release(&mut self) -> Result<(), CudaError> {
-        self.closed = true;
+        self.destroy_on_drop = false;
         self.backend.on_device(self.device, || {
             self.backend.check("cudaGraphExecDestroy", unsafe {
                 (self.destroy)(self.raw.as_ptr())
@@ -162,7 +188,7 @@ impl Executable<'_> {
 
 impl Drop for Executable<'_> {
     fn drop(&mut self) {
-        if !self.closed {
+        if self.destroy_on_drop {
             let _ = self.release();
         }
     }
