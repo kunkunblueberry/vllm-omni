@@ -202,6 +202,22 @@ fn two_rank_sum() {
     }
     cuda.set_device(1).unwrap();
     let addresses = buffers.map(|p| p.addr());
+    let real_start = std::mem::replace(&mut pair.group.start, start);
+    FAIL.set(1);
+    TRACE.set(0);
+    assert!(matches!(
+        unsafe { pair.sum_f32([0, 4], 1) },
+        Err(CudaError::InvalidCollective)
+    ));
+    assert!(pair.comms.iter().all(|p| !p.is_null()));
+    assert!(matches!(
+        unsafe { pair.sum_f32(addresses, 0) },
+        Err(CudaError::InvalidCollective)
+    ));
+    assert!(pair.comms.iter().all(|p| !p.is_null()));
+    assert_eq!(TRACE.get(), 0);
+    pair.group.start = real_start;
+    FAIL.set(0);
     unsafe { pair.sum_f32(addresses, N) }.unwrap();
     assert_eq!(cuda.current_device().unwrap(), 1);
     for stream in streams {

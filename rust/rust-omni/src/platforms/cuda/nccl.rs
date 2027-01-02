@@ -151,7 +151,8 @@ impl<'a> Pair<'a> {
     /// Enqueue one in-place sum on both streams. A submission failure retires the pair.
     ///
     /// # Safety
-    /// Each address must identify count initialized, writable f32 elements on
+    /// Zero count or a null address is rejected before submission. Otherwise
+    /// each address must identify count initialized, writable f32 elements on
     /// the corresponding stream's device. Order conflicting accesses and keep
     /// both allocations live until both streams drain. Isolate both buffers
     /// if completion is uncertain. Do not nest in another NCCL group.
