@@ -66,6 +66,7 @@ fn executable(cuda: &CudaBackend) -> Executable<'_> {
 
 #[test]
 fn executable_drop_once() {
+    CALLS.set(0);
     let cuda = test_backend();
     let exec = executable(&cuda);
     drop(exec);
@@ -74,6 +75,7 @@ fn executable_drop_once() {
 
 #[test]
 fn failed_close_once() {
+    CALLS.set(0);
     let cuda = test_backend();
     let exec = executable(&cuda);
     assert!(matches!(
@@ -88,6 +90,8 @@ fn failed_close_once() {
 
 #[test]
 fn failed_submission_clears_and_restores() {
+    CALLS.set(0);
+    SETS.take();
     let mut cuda = test_backend();
     cuda.streams.last_error = last;
     let stream = CudaStream {
