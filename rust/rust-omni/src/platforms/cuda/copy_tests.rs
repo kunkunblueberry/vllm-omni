@@ -167,6 +167,8 @@ fn merges_only_matching_storage_and_contiguous_offsets() {
 
 #[test]
 fn destination_ranges_and_scope() {
+    GETS.set(0);
+    SETS.take();
     let mut cuda = test_backend();
     cuda.streams.memcpy = capture;
     let probe = Probe::default();
