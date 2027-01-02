@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 // SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
 
+use super::*;
+use CudaError::*;
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
-
-use super::*;
-use CudaError::*;
-use std::cell::Cell;
 
 thread_local! {
     static GETS: Cell<usize> = const { Cell::new(0) };
@@ -167,6 +166,8 @@ fn runtime_errors_and_single_destroy_without_cuda() {
 
 #[test]
 fn borrowed_batch() {
+    GETS.set(0);
+    SETS.take();
     let cuda = test_backend();
     let count = Cell::new(0_i32);
     let raw = NonNull::from(&count).cast();
